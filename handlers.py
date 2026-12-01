@@ -12,6 +12,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 import config
 import db
 import pay
+import shop
 
 router = Router()
 router.message.filter(F.chat.type == "private")
@@ -51,14 +52,13 @@ def kb(*rows):
 
 
 MENU = [("‹ В меню", "menu")]
-HOME = kb([("Заказать", "new")], [("Мои заказы", "mine"), ("Что делаю", "prices")], [("Написать мне", "ask")])
-HOME_TEXT = "<b>Starlify Forge</b>\n\nДелаю ботов для Telegram и Discord и сайты. Опиши задачу, я отвечу с ценой и сроком."
 
 
 def card(o, admin=False):
     price = ""
     if o["price_uah"]:
-        price = f"\nЦена: <b>{o['price_uah']} грн</b>" + (f" или {o['price_usdt']} USDT" if o["price_usdt"] else "")
+        stars = f"{o['price_stars']} ★, " if o["price_stars"] else ""
+        price = f"\nЦена: <b>{stars}{o['price_uah']} грн</b>" + (f" или {o['price_usdt']} USDT" if o["price_usdt"] else "")
         price += "\nОплата: получена" if o["paid"] else "\nОплата: ещё нет"
     who = f"\nКлиент: {escape(o['username'])} (<code>{o['user_id']}</code>)" if admin else ""
     return (f"<b>Заказ №{o['id']}</b> · {STATUS[o['status']]}{who}\n{KINDS[o['kind']]}\n\n{escape(o['task'])}\n\n"
@@ -83,6 +83,8 @@ def client_kb(o):
             pay_row.append(("Starlify Pay", f"spay:{o['id']}"))
         if pay_row:
             rows.append(pay_row)
+        if o["price_stars"] and o["status"] == "priced":
+            rows.insert(0, [("Звёздами", f"stars:{o['id']}"), ("С баланса", f"wallet:{o['id']}")])
     if o["status"] in ("new", "priced") and not o["paid"]:
         rows.append([("Отменить заказ", f"cancel:{o['id']}")])
     return kb(*rows, MENU)
@@ -110,6 +112,7 @@ async def mark_paid(bot, oid, how):
     if not changed:
         return False
     o = await db.order(oid)
+    await shop.count_promo(o)
     await notify(bot, o["user_id"], f"Оплата по заказу №{oid} получена. Спасибо!", client_kb(o))
     await notify_admins(bot, f"Оплачено ({how})\n\n{card(o, True)}", admin_kb(o))
     return True
@@ -120,7 +123,12 @@ async def mark_paid(bot, oid, how):
 @router.message(Command("menu", "cancel"))
 async def start(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer(HOME_TEXT, reply_markup=HOME)
+    await send_home(message)
+
+
+async def send_home(message: Message):
+    import store      # магазин сам использует этот модуль
+    await message.answer(store.HOME_TEXT, reply_markup=store.home())
 
 
 @router.message(Command("id"))
@@ -145,16 +153,7 @@ async def admin_orders(message: Message, command: CommandObject):
 @router.callback_query(F.data == "menu")
 async def menu(call: CallbackQuery, state: FSMContext):
     await state.clear()
-    await call.message.answer(HOME_TEXT, reply_markup=HOME)
-    await call.answer()
-
-
-@router.callback_query(F.data == "prices")
-async def prices(call: CallbackQuery):
-    await call.message.answer(
-        "<b>Что делаю</b>\n\nБоты в Telegram: магазины, заявки, розыгрыши, оплата.\n"
-        "Боты в Discord: модерация, роли, тикеты.\nСайты: лендинги, магазины, веб-приложения.\n\n"
-        "Цена договорная: зависит от задачи, назову после описания.", reply_markup=kb([("Заказать", "new")], MENU))
+    await send_home(call.message)
     await call.answer()
 
 
@@ -358,7 +357,10 @@ async def admin_action(call: CallbackQuery, state: FSMContext, bot: Bot):
         if not changed:
             return await call.answer("Статус уже изменён", show_alert=True)
         o = await db.order(o["id"])
-        await notify(bot, o["user_id"], f"Заказ №{o['id']}: {STATUS[action]}.", client_kb(o))
+        back = await shop.refund(bot, o) if action == "declined" else ""
+        await notify(bot, o["user_id"], f"Заказ №{o['id']}: {STATUS[action]}. {back}".strip(), client_kb(o))
+        if back:
+            await call.message.answer(back)
         await call.message.answer(card(o, True), reply_markup=admin_kb(o))
     await call.answer()
 
@@ -392,10 +394,10 @@ async def set_price(message: Message, state: FSMContext, bot: Bot):
     await message.answer("Цена отправлена клиенту.")
 
 
-@router.message()
+@router.message(~F.successful_payment)
 async def fallback(message: Message, state: FSMContext):
     if await state.get_state() == Talk.receipt.state:
         return await message.answer("Пришли квитанцию картинкой или файлом. Отмена: /cancel")
     if await state.get_state():
         return await message.answer("Напиши это текстом. Отмена: /cancel")
-    await message.answer(HOME_TEXT, reply_markup=HOME)
+    await send_home(message)
