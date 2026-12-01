@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: starlify-forge
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /
+    envVars:
+      - {key: BOT_TOKEN, sync: false}
+      - {key: ADMIN_IDS, sync: false}
+      - {key: DATABASE_URL, sync: false}
+      - {key: CARD_NUMBER, sync: false}
+      - {key: CARD_HOLDER, sync: false}
+      - {key: CARD_BANK, sync: false}
+      - {key: STARLIFY_PAY_KEY, sync: false}
